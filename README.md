@@ -10,7 +10,7 @@
 - 大小：37,888 字节
 - SHA-256：`8DE140EC9B707336F1549137A09F041F0C2CB3C965019751EB5C9F8AF8856CE5`
 
-> **下载**：本仓库 Releases 里的 `WeChatTabName-1.0.0.zip`（exe + 说明 + 源码）
+> **下载**：本仓库 Releases 里的 `WeChatTabName-1.0.1.zip`（exe + 说明 + 源码）
 > 
 > **压缩包内容**：`WeChatTabName.exe` + `README.md` + `LICENSE` + `build.bat` + `src/` 源码；分发二进制时附带源码是 GPL-3.0 的要求，也可以自己改、自己编译。
 > 
