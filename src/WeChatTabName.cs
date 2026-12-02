@@ -364,40 +364,43 @@ namespace WeChatTabName
             MaximizeBox = false;
             MinimizeBox = false;
             TopMost = true;
-            ClientSize = new Size(372, 138);
-            Font = new Font("Microsoft YaHei UI", 9f);
+            AutoScaleMode = AutoScaleMode.Dpi;
+            AutoScaleDimensions = new SizeF(96F, 96F);
+            ClientSize = new Size(620, 250);
+            Font = new Font("Microsoft YaHei UI", 11f);
 
             var label = new Label();
             label.Text = "想叫什么都行，这个名字会显示在任务栏上：";
             label.AutoSize = true;
-            label.Location = new Point(16, 16);
+            label.Location = new Point(24, 24);
             Controls.Add(label);
 
             _box = new TextBox();
             _box.Text = Truncate(current);
-            _box.Location = new Point(16, 42);
-            _box.Width = 336;
+            _box.Font = new Font("Microsoft YaHei UI", 15f);
+            _box.Location = new Point(24, 62);
+            _box.Width = 572;
             _box.TextChanged += new EventHandler(OnTextChanged);
             Controls.Add(_box);
 
             _hint = new Label();
             _hint.AutoSize = true;
             _hint.ForeColor = SystemColors.GrayText;
-            _hint.Location = new Point(16, 70);
+            _hint.Location = new Point(24, 118);
             Controls.Add(_hint);
 
             var ok = new Button();
             ok.Text = "确定";
             ok.DialogResult = DialogResult.OK;
-            ok.Location = new Point(196, 100);
-            ok.Width = 76;
+            ok.Location = new Point(400, 186);
+            ok.Size = new Size(96, 40);
             Controls.Add(ok);
 
             var cancel = new Button();
             cancel.Text = "取消";
             cancel.DialogResult = DialogResult.Cancel;
-            cancel.Location = new Point(278, 100);
-            cancel.Width = 76;
+            cancel.Location = new Point(504, 186);
+            cancel.Size = new Size(96, 40);
             Controls.Add(cancel);
 
             AcceptButton = ok;
