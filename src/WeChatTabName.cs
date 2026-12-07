@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -113,6 +115,22 @@ namespace WeChatTabName
         public static void SetTitle(IntPtr h, string name)
         {
             try { SetWindowText(h, name); }
+            catch { }
+        }
+
+        public const int WM_SETICON = 0x0080;
+
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        public static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+        /// <summary>替换窗口图标（任务栏按钮会跟着变）。</summary>
+        public static void SetIcon(IntPtr hwnd, IntPtr small, IntPtr big)
+        {
+            try
+            {
+                SendMessage(hwnd, WM_SETICON, IntPtr.Zero, small);
+                SendMessage(hwnd, WM_SETICON, (IntPtr)1, big);
+            }
             catch { }
         }
     }
@@ -345,6 +363,83 @@ namespace WeChatTabName
         private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
     }
 
+    /// <summary>账号头像：%APPDATA%\WeChatTabName\avatars\{wxid}.png</summary>
+    internal static class Avatars
+    {
+        public static string Dir { get { return Path.Combine(Config.Folder, "avatars"); } }
+
+        public static string PathFor(string wxid) { return Path.Combine(Dir, wxid + ".png"); }
+
+        public static bool Exists(string wxid)
+        {
+            try { return File.Exists(PathFor(wxid)); }
+            catch { return false; }
+        }
+
+        public static void Remove(string wxid)
+        {
+            try
+            {
+                var p = PathFor(wxid);
+                if (File.Exists(p)) File.Delete(p);
+            }
+            catch { }
+        }
+
+        /// <summary>微信本地头像缓存目录（找不到返回 null）。</summary>
+        public static string CacheDir(Config cfg)
+        {
+            try
+            {
+                foreach (var root in cfg.Roots)
+                {
+                    var p = Path.Combine(root, "all_users", "head_imgs");
+                    if (Directory.Exists(p)) return p;
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        /// <summary>把任意图片裁成 256×256 圆角 PNG。</summary>
+        public static bool Save(string wxid, string sourceFile)
+        {
+            try
+            {
+                if (!Directory.Exists(Dir)) Directory.CreateDirectory(Dir);
+                using (var src = Image.FromFile(sourceFile))
+                using (var bmp = new Bitmap(256, 256, PixelFormat.Format32bppArgb))
+                using (var g = Graphics.FromImage(bmp))
+                {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    g.Clear(Color.Transparent);
+                    using (var clip = Rounded(new RectangleF(0, 0, 256, 256), 58f))
+                        g.SetClip(clip);
+                    float scale = Math.Max(256f / src.Width, 256f / src.Height);
+                    float w = src.Width * scale;
+                    float h = src.Height * scale;
+                    g.DrawImage(src, (256f - w) / 2f, (256f - h) / 2f, w, h);
+                    bmp.Save(PathFor(wxid), ImageFormat.Png);
+                }
+                return true;
+            }
+            catch { return false; }
+        }
+
+        private static GraphicsPath Rounded(RectangleF r, float radius)
+        {
+            var p = new GraphicsPath();
+            float d = radius * 2;
+            p.AddArc(r.X, r.Y, d, d, 180, 90);
+            p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            p.CloseFigure();
+            return p;
+        }
+    }
     internal sealed class RenameForm : Form
     {
         // 任务栏按钮宽度有限：半角字符算 1，全角（汉字等）算 2，总宽不超过 20
@@ -352,11 +447,18 @@ namespace WeChatTabName
 
         private readonly TextBox _box;
         private readonly Label _hint;
+        private readonly PictureBox _avatarBox;
+        private readonly string _wxid;
+        private readonly Config _cfg;
+        private string _newAvatarFile;
+        private bool _clearAvatar;
         private bool _fixing;
 
         public string Value { get { return _box.Text; } }
+        public string NewAvatarFile { get { return _newAvatarFile; } }
+        public bool ClearAvatar { get { return _clearAvatar; } }
 
-        public RenameForm(string current)
+        public RenameForm(string current, string wxid, Config cfg)
         {
             Text = "微信任务栏改名";
             FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -364,9 +466,11 @@ namespace WeChatTabName
             MaximizeBox = false;
             MinimizeBox = false;
             TopMost = true;
+            _wxid = wxid;
+            _cfg = cfg;
             AutoScaleMode = AutoScaleMode.Dpi;
             AutoScaleDimensions = new SizeF(96F, 96F);
-            ClientSize = new Size(620, 250);
+            ClientSize = new Size(620, 330);
             Font = new Font("Microsoft YaHei UI", 11f);
 
             var label = new Label();
@@ -389,24 +493,102 @@ namespace WeChatTabName
             _hint.Location = new Point(24, 118);
             Controls.Add(_hint);
 
+            _avatarBox = new PictureBox();
+            _avatarBox.Location = new Point(24, 158);
+            _avatarBox.Size = new Size(72, 72);
+            _avatarBox.SizeMode = PictureBoxSizeMode.Zoom;
+            _avatarBox.BorderStyle = BorderStyle.FixedSingle;
+            Controls.Add(_avatarBox);
+
+            var pick = new Button();
+            pick.Text = "选择头像…";
+            pick.Location = new Point(110, 160);
+            pick.Size = new Size(118, 34);
+            pick.Click += new EventHandler(OnPickAvatar);
+            Controls.Add(pick);
+
+            var clear = new Button();
+            clear.Text = "清除";
+            clear.Location = new Point(238, 160);
+            clear.Size = new Size(72, 34);
+            clear.Click += new EventHandler(OnClearAvatar);
+            Controls.Add(clear);
+
+            var tip = new Label();
+            tip.AutoSize = true;
+            tip.ForeColor = SystemColors.GrayText;
+            tip.Location = new Point(110, 202);
+            tip.Text = "头像可选，会显示在任务栏图标上";
+            Controls.Add(tip);
+
             var ok = new Button();
             ok.Text = "确定";
             ok.DialogResult = DialogResult.OK;
-            ok.Location = new Point(400, 186);
+            ok.Location = new Point(400, 270);
             ok.Size = new Size(96, 40);
             Controls.Add(ok);
 
             var cancel = new Button();
             cancel.Text = "取消";
             cancel.DialogResult = DialogResult.Cancel;
-            cancel.Location = new Point(504, 186);
+            cancel.Location = new Point(504, 270);
             cancel.Size = new Size(96, 40);
             Controls.Add(cancel);
 
             AcceptButton = ok;
             CancelButton = cancel;
             UpdateHint();
+            if (Avatars.Exists(_wxid)) LoadPreview(Avatars.PathFor(_wxid));
             _box.SelectAll();
+        }
+
+        private void LoadPreview(string path)
+        {
+            try
+            {
+                if (_avatarBox.Image != null)
+                {
+                    var old = _avatarBox.Image;
+                    _avatarBox.Image = null;
+                    old.Dispose();
+                }
+                using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read))
+                {
+                    var ms = new MemoryStream();
+                    fs.CopyTo(ms);
+                    ms.Position = 0;
+                    _avatarBox.Image = Image.FromStream(ms);
+                }
+            }
+            catch { }
+        }
+
+        private void OnPickAvatar(object sender, EventArgs e)
+        {
+            using (var dlg = new OpenFileDialog())
+            {
+                dlg.Title = "选择这个账号的头像";
+                dlg.Filter = "图片文件|*.png;*.jpg;*.jpeg;*.bmp;*.gif|所有文件|*.*";
+                dlg.FilterIndex = 2;   // 微信头像缓存没有扩展名，必须用“所有文件”才看得到
+                var cache = Avatars.CacheDir(_cfg);
+                if (cache != null) dlg.InitialDirectory = cache;
+                if (dlg.ShowDialog() != DialogResult.OK) return;
+                _newAvatarFile = dlg.FileName;
+                _clearAvatar = false;
+                LoadPreview(dlg.FileName);
+            }
+        }
+
+        private void OnClearAvatar(object sender, EventArgs e)
+        {
+            _clearAvatar = true;
+            _newAvatarFile = null;
+            if (_avatarBox.Image != null)
+            {
+                var old = _avatarBox.Image;
+                _avatarBox.Image = null;
+                old.Dispose();
+            }
         }
 
         private void OnTextChanged(object sender, EventArgs e)
@@ -458,6 +640,8 @@ namespace WeChatTabName
         private readonly Config _cfg;
         private MenuItem _autostartItem;
         private readonly Dictionary<int, string> _pidMap = new Dictionary<int, string>();
+        private readonly Dictionary<IntPtr, string> _iconSig = new Dictionary<IntPtr, string>();
+        private readonly Dictionary<string, IntPtr> _hiconCache = new Dictionary<string, IntPtr>();
         private DateTime _mapStamp = DateTime.MinValue;
 
         public TrayApp()
@@ -573,6 +757,8 @@ namespace WeChatTabName
                         _cfg.Names[wxid] = title;
                         _cfg.Save();
                     }
+
+                    ApplyAvatar(h, wxid);
                 }
             }
             catch { }
@@ -627,14 +813,26 @@ namespace WeChatTabName
                     return;
                 }
 
-                using (var dlg = new RenameForm(Win.Title(h)))
+                using (var dlg = new RenameForm(Win.Title(h), wxid, _cfg))
                 {
                     if (dlg.ShowDialog() != DialogResult.OK) return;
+
+                    if (dlg.ClearAvatar) Avatars.Remove(wxid);
+                    else if (!string.IsNullOrEmpty(dlg.NewAvatarFile))
+                    {
+                        if (!Avatars.Save(wxid, dlg.NewAvatarFile))
+                            Info("这张图片读不了，换一张试试。");
+                    }
+
                     string name = dlg.Value.Trim();
-                    if (name.Length == 0) return;
-                    _cfg.Names[wxid] = name;
-                    _cfg.Save();
-                    Win.SetTitle(h, name);
+                    if (name.Length > 0)
+                    {
+                        _cfg.Names[wxid] = name;
+                        _cfg.Save();
+                        Win.SetTitle(h, name);
+                    }
+
+                    ApplyAvatar(h, wxid);
                 }
             }
             catch (Exception ex)
@@ -770,6 +968,61 @@ namespace WeChatTabName
             }
             catch { }
             return SystemIcons.Application;
+        }
+
+        private void ApplyAvatar(IntPtr hwnd, string wxid)
+        {
+            try
+            {
+                string path = Avatars.PathFor(wxid);
+                bool has = File.Exists(path);
+                string sig = has ? (path + "|" + File.GetLastWriteTimeUtc(path).Ticks) : "";
+
+                string old;
+                if (_iconSig.TryGetValue(hwnd, out old) && old == sig) return;
+
+                if (!has)
+                {
+                    Win.SetIcon(hwnd, IntPtr.Zero, IntPtr.Zero);
+                }
+                else
+                {
+                    IntPtr small = GetHIcon(path, 16, sig);
+                    IntPtr big = GetHIcon(path, 32, sig);
+                    if (small == IntPtr.Zero) return;
+                    Win.SetIcon(hwnd, small, big);
+                }
+
+                _iconSig[hwnd] = sig;
+
+                // 触发资源管理器刷新任务栏按钮
+                string t = Win.Title(hwnd);
+                if (t.Length > 0) Win.SetTitle(hwnd, t);
+            }
+            catch { }
+        }
+
+        private IntPtr GetHIcon(string path, int size, string sig)
+        {
+            string key = sig + "|" + size;
+            IntPtr h;
+            if (_hiconCache.TryGetValue(key, out h)) return h;
+            try
+            {
+                using (var src = Image.FromFile(path))
+                using (var bmp = new Bitmap(size, size, PixelFormat.Format32bppArgb))
+                using (var g = Graphics.FromImage(bmp))
+                {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.Clear(Color.Transparent);
+                    g.DrawImage(src, 0, 0, size, size);
+                    h = bmp.GetHicon();
+                }
+                _hiconCache[key] = h;
+                return h;
+            }
+            catch { return IntPtr.Zero; }
         }
 
         private void UpdateStatus()
